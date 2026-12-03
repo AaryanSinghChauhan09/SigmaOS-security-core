@@ -1,6 +1,6 @@
 //! SigmaSecurityManager - Security Management System
 //!
-//! Provides comprehensive security management inspired by Arch, Debian, and CachyOS.
+//! Provides comprehensive security management SigmaOS-native component
 //! Supports firewall rules, SELinux/AppArmor, security policies, and access control.
 
 
