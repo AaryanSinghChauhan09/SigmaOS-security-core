@@ -3,7 +3,6 @@
 //! Provides comprehensive security management SigmaOS-native component
 //! Supports firewall rules, SELinux/AppArmor, security policies, and access control.
 
-
 extern crate alloc;
 
 use alloc::{
@@ -240,7 +239,9 @@ pub fn init_sigmasecuritymanager() {
 
 /// Get the global SigmaSecurityManager instance
 pub fn get_sigmasecuritymanager() -> Option<std::sync::MutexGuard<'static, SigmaSecurityManager>> {
-    SIGMASECURITYMANAGER_INSTANCE.get().and_then(|m| m.lock().ok())
+    SIGMASECURITYMANAGER_INSTANCE
+        .get()
+        .and_then(|m| m.lock().ok())
 }
 
 /// Convenience function to add a firewall rule
