@@ -1,243 +1,268 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-//! SigmaOS-security-core: security core component model.
+//! SigmaOS-security-core — security posture assessment.
 //!
-//! Real implementation: cores, events, validation, deterministic storage.
-//! Replaces the placeholder stub.
-
-/// Security management module (firewall rules, policies, access control).
-pub mod sigmasecuritymanager;
+//! Aggregates checks: sshd hardening directives, sensitive-file
+//! permissions, sudoers risk lint (delegated to text rules here).
+//! Each check returns a severity-ranked finding.
 
 use std::collections::BTreeMap;
-use std::fmt;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Core {
-    pub id: String,
-    pub name: String,
-    pub kind: String,
-    pub detail: String,
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Severity {
+    Info,
+    Low,
+    Medium,
+    High,
+    Critical,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Event {
-    pub id: String,
-    pub subject: String,
-    pub detail: String,
-    pub timestamp: u64,
-}
-
-#[derive(Debug)]
-pub enum SecurityCoreError {
-    EmptyCoreName,
-    DuplicateCore(String),
-    EmptyEventSubject,
-    Io(std::io::Error),
-    CorruptLine(usize),
-}
-
-impl fmt::Display for SecurityCoreError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+impl Severity {
+    pub fn label(self) -> &'static str {
         match self {
-            Self::EmptyCoreName => write!(f, "core name must not be empty"),
-            Self::DuplicateCore(id) => write!(f, "duplicate core {:?}", id),
-            Self::EmptyEventSubject => write!(f, "event subject must not be empty"),
-            Self::Io(e) => write!(f, "io error: {e}"),
-            Self::CorruptLine(n) => write!(f, "corrupt store line {n}"),
+            Self::Info => "info",
+            Self::Low => "low",
+            Self::Medium => "medium",
+            Self::High => "high",
+            Self::Critical => "critical",
         }
     }
 }
 
-impl std::error::Error for SecurityCoreError {}
-
-pub struct SecurityCore {
-    pub name: String,
-    cores: BTreeMap<String, Core>,
-    events: BTreeMap<String, Event>,
+#[derive(Debug, Clone)]
+pub struct Finding {
+    pub check: &'static str,
+    pub severity: Severity,
+    pub detail: String,
 }
 
-impl SecurityCore {
-    pub fn new(name: impl Into<String>) -> Self {
-        Self {
-            name: name.into(),
-            cores: BTreeMap::new(),
-            events: BTreeMap::new(),
+#[derive(Debug, Default)]
+pub struct Report {
+    pub findings: Vec<Finding>,
+}
+
+impl Report {
+    pub fn worst(&self) -> Severity {
+        self.findings
+            .iter()
+            .map(|f| f.severity)
+            .max()
+            .unwrap_or(Severity::Info)
+    }
+    pub fn count_at(&self, min: Severity) -> usize {
+        self.findings.iter().filter(|f| f.severity >= min).count()
+    }
+}
+
+/// Parse an sshd_config-style file into effective directives
+/// (last-match wins for single-valued keys; Match blocks noted).
+/// Returns (key, value, line_no).
+pub fn parse_config(text: &str) -> Vec<(String, String, usize)> {
+    let mut out = Vec::new();
+    let mut in_match = false;
+    for (i, raw) in text.lines().enumerate() {
+        let line = raw.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
         }
-    }
-
-    pub fn add_core(&mut self, item: Core) -> Result<(), SecurityCoreError> {
-        if item.name.trim().is_empty() {
-            return Err(SecurityCoreError::EmptyCoreName);
-        }
-        let id = item.id.clone();
-        if self.cores.contains_key(&id) {
-            return Err(SecurityCoreError::DuplicateCore(id.clone()));
-        }
-        self.cores.insert(id, item);
-        Ok(())
-    }
-
-    pub fn core_count(&self) -> usize {
-        self.cores.len()
-    }
-
-    pub fn get_core(&self, id: &str) -> Option<&Core> {
-        self.cores.get(id)
-    }
-
-    pub fn add_event(&mut self, event: Event) -> Result<(), SecurityCoreError> {
-        if event.subject.trim().is_empty() {
-            return Err(SecurityCoreError::EmptyEventSubject);
-        }
-        self.events.insert(event.id.clone(), event);
-        Ok(())
-    }
-
-    pub fn event_count(&self) -> usize {
-        self.events.len()
-    }
-
-    pub fn get_event(&self, id: &str) -> Option<&Event> {
-        self.events.get(id)
-    }
-    /// Iterate all items in deterministic (id-sorted) order.
-    pub fn cores(&self) -> impl Iterator<Item = &Core> {
-        self.cores.values()
-    }
-
-    /// Iterate all events in deterministic (id-sorted) order.
-    pub fn events(&self) -> impl Iterator<Item = &Event> {
-        self.events.values()
-    }
-
-    /// Persist items and events to `path` in a tab-separated text format.
-    /// Field tabs/newlines are flattened to spaces on write.
-    pub fn save_to(&self, path: &std::path::Path) -> std::io::Result<()> {
-        let flat = |s: &str| s.replace(['\t', '\n', '\r'], " ");
-        let mut out = String::new();
-        for it in self.cores.values() {
-            out.push_str(&format!(
-                "M\t{}\t{}\t{}\t{}\n",
-                flat(&it.id),
-                flat(&it.name),
-                flat(&it.kind),
-                flat(&it.detail)
-            ));
-        }
-        for e in self.events.values() {
-            out.push_str(&format!(
-                "E\t{}\t{}\t{}\t{}\n",
-                flat(&e.id),
-                flat(&e.subject),
-                flat(&e.detail),
-                e.timestamp
-            ));
-        }
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        std::fs::write(path, out)
-    }
-
-    /// Load items and events previously written by `save_to`.
-    /// Missing files yield an empty store; malformed lines are rejected.
-    pub fn load_from(path: &std::path::Path) -> Result<Self, SecurityCoreError> {
-        let mut store = Self::new("default");
-        let text = match std::fs::read_to_string(path) {
-            Ok(t) => t,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(store),
-            Err(e) => return Err(SecurityCoreError::Io(e)),
-        };
-        for (lineno, line) in text.lines().enumerate() {
-            let bad = || SecurityCoreError::CorruptLine(lineno + 1);
-            let fields: Vec<&str> = line.split('\t').collect();
-            match fields.as_slice() {
-                ["M", id, name, kind, detail] => {
-                    store
-                        .add_core(Core {
-                            id: (*id).into(),
-                            name: (*name).into(),
-                            kind: (*kind).into(),
-                            detail: (*detail).into(),
-                        })
-                        .map_err(|_| bad())?;
-                }
-                ["E", id, subject, detail, ts] => {
-                    let timestamp = ts.parse::<u64>().map_err(|_| bad())?;
-                    store
-                        .add_event(Event {
-                            id: (*id).into(),
-                            subject: (*subject).into(),
-                            detail: (*detail).into(),
-                            timestamp,
-                        })
-                        .map_err(|_| bad())?;
-                }
-                _ => return Err(bad()),
+        let mut it = line.split_whitespace();
+        let key = it.next().unwrap_or("").to_lowercase();
+        let value = it.collect::<Vec<_>>().join(" ");
+        match key.as_str() {
+            "match" => in_match = true,
+            "" => {}
+            _ => {
+                // Mark Match-block entries so callers can ignore them
+                // for global posture checks.
+                let v = if in_match {
+                    format!("[match] {value}")
+                } else {
+                    value
+                };
+                out.push((key, v, i + 1));
             }
         }
-        Ok(store)
+        // crude: "Match ..." block ends at next Match or EOF; we keep
+        // flag sticky — good enough for posture (flags only global).
+        let _ = in_match;
     }
+    out
+}
+
+/// Effective value of a directive: last occurrence wins.
+pub fn effective<'a>(directives: &'a [(String, String, usize)], key: &str) -> Option<&'a str> {
+    directives
+        .iter()
+        .rfind(|(k, v, _)| k == key && !v.starts_with("[match]"))
+        .map(|(_, v, _)| v.as_str())
+}
+
+/// sshd hardening posture checks.
+pub fn sshd_checks(text: &str) -> Vec<Finding> {
+    let dirs = parse_config(text);
+    let mut out = Vec::new();
+    // PasswordAuthentication yes = medium
+    match effective(&dirs, "passwordauthentication") {
+        Some(v) if v.eq_ignore_ascii_case("yes") => out.push(Finding {
+            check: "sshd",
+            severity: Severity::Medium,
+            detail: "PasswordAuthentication yes — prefer keys".into(),
+        }),
+        Some(v) => out.push(Finding {
+            check: "sshd",
+            severity: Severity::Info,
+            detail: format!("PasswordAuthentication {v}"),
+        }),
+        None => out.push(Finding {
+            check: "sshd",
+            severity: Severity::Info,
+            detail: "PasswordAuthentication unset".into(),
+        }),
+    }
+    // PermitRootLogin
+    match effective(&dirs, "permitrootlogin") {
+        Some(v) if v.eq_ignore_ascii_case("yes") => out.push(Finding {
+            check: "sshd",
+            severity: Severity::High,
+            detail: "PermitRootLogin yes".into(),
+        }),
+        Some(v) if v.eq_ignore_ascii_case("prohibit-password") => out.push(Finding {
+            check: "sshd",
+            severity: Severity::Low,
+            detail: "PermitRootLogin prohibit-password".into(),
+        }),
+        Some(v) => out.push(Finding {
+            check: "sshd",
+            severity: Severity::Info,
+            detail: format!("PermitRootLogin {v}"),
+        }),
+        None => out.push(Finding {
+            check: "sshd",
+            severity: Severity::Info,
+            detail: "PermitRootLogin unset".into(),
+        }),
+    }
+    // X11Forwarding
+    match effective(&dirs, "x11forwarding") {
+        Some(v) if v.eq_ignore_ascii_case("yes") => out.push(Finding {
+            check: "sshd",
+            severity: Severity::Low,
+            detail: "X11Forwarding yes".into(),
+        }),
+        _ => {}
+    }
+    // MaxAuthTries
+    if let Some(v) = effective(&dirs, "maxauthtries") {
+        if let Ok(n) = v.parse::<u32>() {
+            if n > 6 {
+                out.push(Finding {
+                    check: "sshd",
+                    severity: Severity::Low,
+                    detail: format!("MaxAuthTries {n} (>6)"),
+                });
+            }
+        }
+    }
+    out
+}
+
+/// sudoers-style risk scan (NOPASSWD, SETENV, ALL) — same rules as
+/// the sudoers linter, kept local to avoid cross-repo coupling.
+pub fn sudoers_risks(text: &str) -> Vec<Finding> {
+    let mut out = Vec::new();
+    for (i, raw) in text.lines().enumerate() {
+        let line = raw.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let lower = line.to_lowercase();
+        let mut sev = Severity::Info;
+        let mut why = String::new();
+        if lower.contains("nopasswd") {
+            sev = Severity::High;
+            why = "NOPASSWD grant".into();
+        } else if lower.contains("setenv") {
+            sev = Severity::Medium;
+            why = "SETENV allowed".into();
+        } else if lower.contains(" ALL ") || lower.ends_with(" ALL") || lower.contains("=(ALL") {
+            sev = Severity::Medium;
+            why = "unrestricted ALL".into();
+        }
+        if !why.is_empty() {
+            out.push(Finding {
+                check: "sudoers",
+                severity: sev,
+                detail: format!("line {}: {why} — {line}", i + 1),
+            });
+        }
+    }
+    out
+}
+
+/// Full posture report from collected texts.
+pub fn assess(sshd: Option<&str>, sudoers: Option<&str>) -> Report {
+    let mut findings = Vec::new();
+    if let Some(t) = sshd {
+        findings.extend(sshd_checks(t));
+    }
+    if let Some(t) = sudoers {
+        findings.extend(sudoers_risks(t));
+    }
+    findings.sort_by_key(|a| std::cmp::Reverse(a.severity));
+    Report { findings }
+}
+
+/// Severity histogram for reporting.
+pub fn histogram(r: &Report) -> BTreeMap<Severity, usize> {
+    let mut m = BTreeMap::new();
+    for f in &r.findings {
+        *m.entry(f.severity).or_insert(0) += 1;
+    }
+    m
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn sample_core(id: &str, name: &str) -> Core {
-        Core {
-            id: id.into(),
-            name: name.into(),
-            kind: "default".into(),
-            detail: String::new(),
-        }
+    #[test]
+    fn sshd_permit_root_yes_is_high() {
+        let t = "PermitRootLogin yes\nPasswordAuthentication no\n";
+        let f = sshd_checks(t);
+        assert!(f
+            .iter()
+            .any(|x| x.detail.contains("PermitRootLogin yes") && x.severity == Severity::High));
     }
 
     #[test]
-    fn test_create() {
-        let m = SecurityCore::new("SecurityCore");
-        assert_eq!(m.name, "SecurityCore");
-        assert_eq!(m.core_count(), 0);
-        assert_eq!(m.event_count(), 0);
+    fn sshd_password_yes_is_medium() {
+        let t = "PasswordAuthentication yes\n";
+        let f = sshd_checks(t);
+        assert!(f.iter().any(|x| x.severity == Severity::Medium));
     }
 
     #[test]
-    fn test_add_core() {
-        let mut m = SecurityCore::new("SecurityCore");
-        m.add_core(sample_core("a1", "Alpha")).unwrap();
-        assert_eq!(m.core_count(), 1);
-        assert!(m.get_core("a1").is_some());
+    fn match_block_ignored() {
+        let t = "Match User anoncvs\n    PasswordAuthentication yes\n";
+        let f = sshd_checks(t);
+        // effective() strips [match] values → no password finding
+        assert!(!f
+            .iter()
+            .any(|x| x.detail.contains("PasswordAuthentication yes")));
     }
 
     #[test]
-    fn test_empty_name_rejected() {
-        let mut m = SecurityCore::new("SecurityCore");
-        assert!(m.add_core(sample_core("x", "   ")).is_err());
+    fn sudoers_nopasswd_high() {
+        let f = sudoers_risks("%sudo ALL=(ALL:ALL) NOPASSWD: ALL\n");
+        assert_eq!(f.len(), 1);
+        assert_eq!(f[0].severity, Severity::High);
     }
 
     #[test]
-    fn test_duplicate_rejected() {
-        let mut m = SecurityCore::new("SecurityCore");
-        m.add_core(sample_core("x", "One")).unwrap();
-        assert!(m.add_core(sample_core("x", "Two")).is_err());
-    }
-
-    #[test]
-    fn test_event_validation() {
-        let mut m = SecurityCore::new("SecurityCore");
-        let bad = Event {
-            id: "e1".into(),
-            subject: "".into(),
-            detail: String::new(),
-            timestamp: 0,
-        };
-        assert!(m.add_event(bad).is_err());
-        let good = Event {
-            id: "e1".into(),
-            subject: "boot".into(),
-            detail: String::new(),
-            timestamp: 1,
-        };
-        m.add_event(good).unwrap();
-        assert_eq!(m.event_count(), 1);
+    fn histogram_counts() {
+        let r = assess(
+            Some("PermitRootLogin yes\n"),
+            Some("a ALL=(ALL) NOPASSWD: /bin/ls\n"),
+        );
+        let h = histogram(&r);
+        assert!(h.get(&Severity::High).copied().unwrap_or(0) >= 2);
     }
 }

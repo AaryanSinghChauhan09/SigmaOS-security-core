@@ -1,164 +1,98 @@
-//! SigmaOS-security-core — CLI over the persistent core store.
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! sigmaos-security-core — posture assessment CLI.
 //!
-//! Commands:
-//!   core add <id> <name> [kind] [detail]
-//!   core list
-//!   event add <id> <subject> [detail] [timestamp]
-//!   event list
-//!   stats
+//! Usage:
+//!   sigmaos-security-core assess [sshd_config] [sudoers_file]
+//!   sigmaos-security-core sshd <file>
+//!   sigmaos-security-core sudoers <file>
 //!
-//! Store location: `--store PATH`, `$SIGMAOS_SECURITY_CORE_STORE`, else
-//! `$XDG_STATE_HOME/sigmaos/security-core.db`.
+//! Defaults: /etc/ssh/sshd_config, /etc/sudoers.
 
-use std::path::PathBuf;
+use security_core as lib;
 use std::process::ExitCode;
-use std::time::{SystemTime, UNIX_EPOCH};
 
-use security_core::{Core, Event, SecurityCore};
-
-fn fail(msg: impl std::fmt::Display) -> ExitCode {
-    eprintln!("sigmaos-security-core: {msg}");
-    ExitCode::FAILURE
+fn read(p: &str) -> Option<String> {
+    std::fs::read_to_string(p).ok()
 }
 
-fn usage() -> ! {
-    eprintln!(
-        "usage: sigmaos-security-core [--store PATH] <command>\n\
-         \n\
-         commands:\n\
-         \x20 core add <id> <name> [kind] [detail]\n\
-         \x20 core list\n\
-         \x20 event add <id> <subject> [detail] [timestamp]\n\
-         \x20 event list\n\
-         \x20 stats"
+fn print_report(r: &lib::Report) {
+    println!(
+        "posture: worst={} findings={}",
+        r.worst().label(),
+        r.findings.len()
     );
-    std::process::exit(2);
-}
-
-fn store_path(args: &[String]) -> Result<(PathBuf, Vec<String>), ExitCode> {
-    let mut path = std::env::var("SIGMAOS_SECURITY_CORE_STORE")
-        .map(PathBuf::from)
-        .ok()
-        .or_else(|| {
-            std::env::var("XDG_STATE_HOME")
-                .ok()
-                .map(|d| PathBuf::from(d).join("sigmaos/security-core.db"))
-        })
-        .or_else(|| {
-            std::env::var("HOME")
-                .ok()
-                .map(|h| PathBuf::from(h).join(".local/state/sigmaos/security-core.db"))
-        })
-        .unwrap_or_else(|| PathBuf::from("security-core.db"));
-    let mut rest = Vec::new();
-    let mut it = args.iter();
-    while let Some(a) = it.next() {
-        if a == "--store" {
-            match it.next() {
-                Some(p) => path = PathBuf::from(p),
-                None => return Err(fail("--store requires a path")),
-            }
-        } else {
-            rest.push(a.clone());
-        }
+    for f in &r.findings {
+        println!("  {:<8} {:<8} {}", f.severity.label(), f.check, f.detail);
     }
-    Ok((path, rest))
-}
-
-fn now() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0)
 }
 
 fn main() -> ExitCode {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    if args.iter().any(|a| a == "--help" || a == "-h") {
-        usage();
+    let args: Vec<String> = std::env::args().collect();
+    if args.len() < 2 {
+        eprintln!("usage: sigmaos-security-core <assess|sshd|sudoers> [file]");
+        return ExitCode::from(2);
     }
-    let (path, rest) = match store_path(&args) {
-        Ok(v) => v,
-        Err(code) => return code,
-    };
-    let mut store = match SecurityCore::load_from(&path) {
-        Ok(s) => s,
-        Err(e) => return fail(format!("cannot load {}: {e}", path.display())),
-    };
-    let (cmd, rest) = match rest.split_first() {
-        Some((c, sub)) => (c.as_str(), sub),
-        None => usage(),
-    };
-
-    let mut dirty = false;
-    match cmd {
-        "core" => match rest.first().map(String::as_str) {
-            Some("add") => {
-                let (id, name) = match (rest.get(1), rest.get(2)) {
-                    (Some(i), Some(n)) => (i.clone(), n.clone()),
-                    _ => usage(),
-                };
-                let kind = rest.get(3).cloned().unwrap_or_else(|| "default".into());
-                let detail = rest.get(4).cloned().unwrap_or_default();
-                match store.add_core(Core {
-                    id,
-                    name,
-                    kind,
-                    detail,
-                }) {
-                    Ok(()) => dirty = true,
-                    Err(e) => return fail(e),
-                }
+    match args[1].as_str() {
+        "assess" => {
+            let sshd = args
+                .get(2)
+                .map(String::as_str)
+                .unwrap_or("/etc/ssh/sshd_config");
+            let sudoers = args.get(3).map(String::as_str).unwrap_or("/etc/sudoers");
+            let r = lib::assess(read(sshd).as_deref(), read(sudoers).as_deref());
+            print_report(&r);
+            if r.worst() >= lib::Severity::High {
+                ExitCode::FAILURE
+            } else {
+                ExitCode::SUCCESS
             }
-            Some("list") => {
-                for it in store.cores() {
-                    println!("{}\t{}\t{}\t{}", it.id, it.name, it.kind, it.detail);
-                }
-            }
-            _ => usage(),
-        },
-        "event" => match rest.first().map(String::as_str) {
-            Some("add") => {
-                let (id, subject) = match (rest.get(1), rest.get(2)) {
-                    (Some(i), Some(s)) => (i.clone(), s.clone()),
-                    _ => usage(),
-                };
-                let detail = rest.get(3).cloned().unwrap_or_default();
-                let timestamp = match rest.get(4) {
-                    Some(t) => match t.parse::<u64>() {
-                        Ok(v) => v,
-                        Err(_) => return fail(format!("invalid timestamp: {t}")),
-                    },
-                    None => now(),
-                };
-                match store.add_event(Event {
-                    id,
-                    subject,
-                    detail,
-                    timestamp,
-                }) {
-                    Ok(()) => dirty = true,
-                    Err(e) => return fail(e),
-                }
-            }
-            Some("list") => {
-                for e in store.events() {
-                    println!("{}\t{}\t{}\t{}", e.id, e.subject, e.timestamp, e.detail);
-                }
-            }
-            _ => usage(),
-        },
-        "stats" => {
-            println!("cores: {}", store.core_count());
-            println!("events: {}", store.event_count());
         }
-        _ => usage(),
-    }
-
-    if dirty {
-        if let Err(e) = store.save_to(&path) {
-            return fail(format!("cannot save {}: {e}", path.display()));
+        "sshd" => {
+            let p = args
+                .get(2)
+                .map(String::as_str)
+                .unwrap_or("/etc/ssh/sshd_config");
+            match read(p) {
+                Some(t) => {
+                    let f = lib::sshd_checks(&t);
+                    for x in &f {
+                        println!("{:<8} {}", x.severity.label(), x.detail);
+                    }
+                    if f.iter().any(|x| x.severity >= lib::Severity::High) {
+                        ExitCode::FAILURE
+                    } else {
+                        ExitCode::SUCCESS
+                    }
+                }
+                None => {
+                    eprintln!("cannot read {p}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
+        "sudoers" => {
+            let p = args.get(2).map(String::as_str).unwrap_or("/etc/sudoers");
+            match read(p) {
+                Some(t) => {
+                    let f = lib::sudoers_risks(&t);
+                    for x in &f {
+                        println!("{:<8} {}", x.severity.label(), x.detail);
+                    }
+                    if f.iter().any(|x| x.severity >= lib::Severity::High) {
+                        ExitCode::FAILURE
+                    } else {
+                        ExitCode::SUCCESS
+                    }
+                }
+                None => {
+                    eprintln!("cannot read {p}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
+        _ => {
+            eprintln!("usage: sigmaos-security-core <assess|sshd|sudoers> [file]");
+            ExitCode::from(2)
         }
     }
-    ExitCode::SUCCESS
 }
