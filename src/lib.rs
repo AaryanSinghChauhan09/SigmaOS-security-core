@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 //! SigmaOS-security-core — security posture assessment.
 //!
 //! Aggregates checks: sshd hardening directives, sensitive-file
