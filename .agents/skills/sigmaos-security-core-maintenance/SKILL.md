@@ -1,6 +1,6 @@
 ---
 name: sigmaos-security-core-maintenance
-description: Maintain SigmaOS-security-core (system): Security core component for SigmaOS
+description: "Maintain SigmaOS-security-core (system): Security core component for SigmaOS"
 ---
 
 # SigmaOS-security-core Maintenance & Parity Skill
