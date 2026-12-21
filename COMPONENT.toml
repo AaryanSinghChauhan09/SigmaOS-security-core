@@ -7,7 +7,7 @@ description = "security posture assessment"
 upstream = []
 
 [contract]
-provides = ["component"]
+provides = ["sigmaos-security-core"]
 depends_on = []
 
 [maturity]
