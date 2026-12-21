@@ -3,7 +3,7 @@ name = "SigmaOS-security-core"
 tier = 2
 stability = "beta"
 language = "rust"
-description = "Security core component for SigmaOS"
+description = "security posture assessment"
 upstream = []
 
 [contract]
