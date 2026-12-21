@@ -1,6 +1,6 @@
 # SigmaOS-security-core Component Wiki
 
-Security core component for SigmaOS
+security posture assessment
 
 ## Component contract
 
