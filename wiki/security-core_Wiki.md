@@ -4,7 +4,7 @@ security posture assessment
 
 ## Component contract
 
-- **Provides:** component
+- **Provides:** `sigmaos-security-core`
 - **Maturity:** Implemented
 - **Language:** rust
 
