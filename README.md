@@ -1,6 +1,6 @@
 # SigmaOS-security-core
 
-- **Description:** Security core component for SigmaOS
+- **Description:** security posture assessment
 - **Language:** rust · **Maturity:** Implemented
 - **Implementation:** Rust crate — 2 source file(s), ~368 non-empty LOC
 - **Tests:** `tests/` present

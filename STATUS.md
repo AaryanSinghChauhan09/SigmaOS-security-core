@@ -4,7 +4,7 @@
 
 ## 1. Current Working Status
 
-- **Description:** Security core component for SigmaOS
+- **Description:** security posture assessment
 - **Working State:** **Implemented & Tested**
 - **Component Metadata:** Name `SigmaOS-security-core` · Version `0.1.0` · Kind `security_core` · Category `Security`
 - **Declared Maturity:** `Implemented` | **Active Registry (`COMPONENTS-ACTIVE.toml`):** Yes
