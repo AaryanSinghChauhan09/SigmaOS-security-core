@@ -20,7 +20,7 @@ Use this skill whenever modifying `SigmaOS-security-core` code, tests, manifests
 | **Language** | rust |
 | **License** | GPL-3.0-or-later |
 | **Tier** | Tier 2 |
-| **Provides** | "sigmasecuritymanager" |
+| **Provides** | "sigmaos-security-core" |
 | **Depends on** | None declared |
 
 ## 2. Current Status
