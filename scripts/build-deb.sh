@@ -89,7 +89,7 @@ Section: utils
 Priority: optional
 Depends: libc6
 Description: security posture assessment
- security posture assessment
+ SigmaOS component: security posture assessment
 CTL
 
 PKG_DESC="$(sed -n 's/^Description: //p' "${STAGE}/DEBIAN/control" | head -1)"
