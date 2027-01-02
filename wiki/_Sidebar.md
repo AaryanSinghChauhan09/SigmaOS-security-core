@@ -1,6 +1,7 @@
 ## SigmaOS-security-core
 
 - [Home](Home.md)
+- [Development-Plan](Development-Plan.md) — SigmaOS-security-core — Development Plan
 - [security-core_Wiki](security-core_Wiki.md) — SigmaOS-security-core Component Wiki
 
 ## Fleet
